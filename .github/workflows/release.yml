@@ -34,21 +34,28 @@ jobs:
 
       - name: 从 tag 提取版本号
         shell: bash
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+          # 产物版本以 tag 为准；与 Cargo.toml 不一致时仅提示不阻断
+          cargo_ver=$(sed -nE 's/^version *= *"([^"]+)".*/\1/p' src-tauri/Cargo.toml | head -n 1)
+          if [ "$cargo_ver" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::warning::tag 版本 ${GITHUB_REF_NAME#v} 与 src-tauri/Cargo.toml 的 ${cargo_ver} 不一致，产物版本以 tag 为准"
+          fi
 
       - name: 构建 MSI / NSIS 安装包
         shell: bash
-        run: tauri build --verbose --bundles msi,nsis
+        run: tauri build --verbose --bundles msi,nsis --config "{\"version\":\"${VERSION}\"}"
 
       - name: 打包 Windows ZIP（免安装版）
         shell: bash
         run: |
           set -euo pipefail
-          # 工作区 target 目录在仓库根；主程序 exe 名 = tauri.conf.json 的 productName
+          # 工作区 target 目录在仓库根；主程序 exe 名 = crate 名（小写），文件名统一用 productName
           exe=$(ls target/release/*.exe | head -n 1)
           mkdir -p target/release/bundle/out
-          name=$(basename "$exe" .exe)
-          tar -a -cf "target/release/bundle/out/${name}_${VERSION}_windows_x64.zip" -C target/release "$(basename "$exe")"
+          product=$(sed -nE 's/.*"productName": *"([^"]+)".*/\1/p' src-tauri/tauri.conf.json | head -n 1)
+          product=${product:-$(basename "$exe" .exe)}
+          tar -a -cf "target/release/bundle/out/${product}_${VERSION}_windows_x64.zip" -C target/release "$(basename "$exe")"
           ls -l target/release/bundle/out/
 
       - name: 重命名安装包（加入系统名）
@@ -63,7 +70,8 @@ jobs:
           fi
           for f in "${files[@]}"; do
             base=$(basename "$f")
-            mv "$f" "out/$(echo "$base" | sed "s/_${VERSION}_/_${VERSION}_windows_/")"
+            # <name>_<版本>_<arch>_<...>.msi/.exe -> <name>_<tag版本>_windows_<arch>_<...>（版本组以数字开头，如 _x64_en-US 不会被误认）
+            mv "$f" "out/$(echo "$base" | sed -E "s/^(.+)_([0-9][^_]*)_/\1_${VERSION}_windows_/")"
           done
           ls -l out/
 
@@ -98,7 +106,13 @@ jobs:
           tauri --version
 
       - name: 从 tag 提取版本号
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+          # 产物版本以 tag 为准；与 Cargo.toml 不一致时仅提示不阻断
+          cargo_ver=$(sed -nE 's/^version *= *"([^"]+)".*/\1/p' src-tauri/Cargo.toml | head -n 1)
+          if [ "$cargo_ver" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::warning::tag 版本 ${GITHUB_REF_NAME#v} 与 src-tauri/Cargo.toml 的 ${cargo_ver} 不一致，产物版本以 tag 为准"
+          fi
 
       - name: 构建 Universal (Intel + Apple Silicon)
         # 配置了 Apple 签名 secrets 时：Developer ID 签名 + 公证（用户双击直接打开）
@@ -112,7 +126,7 @@ jobs:
           else
             echo "未配置 Apple 签名 secrets，使用 ad-hoc 签名（未公证）"
           fi
-          tauri build --verbose --target universal-apple-darwin
+          tauri build --verbose --target universal-apple-darwin --config "{\"version\":\"${VERSION}\"}"
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -133,8 +147,8 @@ jobs:
           fi
           for f in "${files[@]}"; do
             base=$(basename "$f")
-            # <productName>_<version>_<arch>.dmg -> <productName>_<version>_macos_universal.dmg
-            mv "$f" "$BUNDLE/out/$(echo "$base" | sed -E "s/^(.+)_${VERSION}_.*\.dmg$/\1_${VERSION}_macos_universal.dmg/")"
+            # <name>_<版本>_<arch>.dmg -> <name>_<tag版本>_macos_universal.dmg
+            mv "$f" "$BUNDLE/out/$(echo "$base" | sed -E "s/^(.+)_([0-9][^_]*)_.*\.dmg$/\1_${VERSION}_macos_universal.dmg/")"
           done
           ls -l "$BUNDLE/out/"
 
@@ -174,10 +188,16 @@ jobs:
           tauri --version
 
       - name: 从 tag 提取版本号
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+        run: |
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+          # 产物版本以 tag 为准；与 Cargo.toml 不一致时仅提示不阻断
+          cargo_ver=$(sed -nE 's/^version *= *"([^"]+)".*/\1/p' src-tauri/Cargo.toml | head -n 1)
+          if [ "$cargo_ver" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::warning::tag 版本 ${GITHUB_REF_NAME#v} 与 src-tauri/Cargo.toml 的 ${cargo_ver} 不一致，产物版本以 tag 为准"
+          fi
 
       - name: 构建 deb / rpm / AppImage
-        run: tauri build --verbose --bundles deb,rpm,appimage
+        run: tauri build --verbose --bundles deb,rpm,appimage --config "{\"version\":\"${VERSION}\"}"
 
       - name: 重命名软件包（加入 linux 系统名）
         run: |
@@ -189,9 +209,22 @@ jobs:
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::未找到 deb/rpm/AppImage，bundle 目录内容："; find "$BUNDLE" -maxdepth 2 -type f; exit 1
           fi
+          # 约定：deb/AppImage 为 <name>_<版本>_<arch>.<ext>，rpm 为 <name>-<版本>-<发行号>.<arch>.rpm；版本号不含下划线/短横线开头
           for f in "${files[@]}"; do
             base=$(basename "$f")
-            mv "$f" "$BUNDLE/out/$(echo "$base" | sed "s/_${VERSION}_/_${VERSION}_linux_/")"
+            case "$base" in
+              # <name>-<版本>-<发行号>.<arch>.rpm -> <name>_<tag版本>_linux_<arch>.rpm（name = 第一个「-数字」之前）
+              *.rpm)
+                name=$(echo "$base" | sed -E 's/-[0-9].*$//')
+                arch=$(echo "$base" | sed -E 's/^.*\.([^.]+)\.rpm$/\1/')
+                new="${name}_${VERSION}_linux_${arch}.rpm" ;;
+              # <name>_<版本>_<arch>.<ext> -> <name>_<tag版本>_linux_<arch>.<ext>
+              *)
+                name=$(echo "$base" | sed -E 's/^(.+)_[0-9][^_]*_.*/\1/')
+                arch=$(echo "$base" | sed -E 's/^.*_[0-9][^_]*_([^.]+)\.[^.]*$/\1/')
+                new="${name}_${VERSION}_linux_${arch}.${base##*.}" ;;
+            esac
+            mv "$f" "$BUNDLE/out/$new"
           done
           ls -l "$BUNDLE/out/"
 
