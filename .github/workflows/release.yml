@@ -22,30 +22,46 @@ jobs:
       - name: Rust 编译缓存
         uses: Swatinem/rust-cache@v2
 
-      - name: 安装 Tauri CLI
+      - name: 安装 Tauri CLI（npm 版不可用时回退 cargo install）
         shell: bash
-        run: npm install -g @tauri-apps/cli@^2
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          if ! tauri --version; then
+            echo "npm 安装的 CLI 不可用，回退到 cargo install（较慢）"
+            cargo install tauri-cli --locked
+          fi
+          tauri --version
 
       - name: 从 tag 提取版本号
         shell: bash
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
 
       - name: 构建 MSI / NSIS 安装包
-        run: tauri build --bundles msi,nsis
+        shell: bash
+        run: tauri build --verbose --bundles msi,nsis
 
-      - name: 打包 Windows ZIP
-        shell: pwsh
+      - name: 打包 Windows ZIP（免安装版）
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force -Path "src-tauri/target/release/bundle/out" | Out-Null
-          Compress-Archive -Path "src-tauri/target/release/runmate.exe" `
-            -DestinationPath "src-tauri/target/release/bundle/out/Runmate_${{ env.VERSION }}_windows_x64.zip"
+          set -euo pipefail
+          # 工作区 target 目录在仓库根；主程序 exe 名 = tauri.conf.json 的 productName
+          exe=$(ls target/release/*.exe | head -n 1)
+          mkdir -p target/release/bundle/out
+          name=$(basename "$exe" .exe)
+          tar -a -cf "target/release/bundle/out/${name}_${VERSION}_windows_x64.zip" -C target/release "$(basename "$exe")"
+          ls -l target/release/bundle/out/
 
       - name: 重命名安装包（加入系统名）
         shell: bash
         run: |
-          cd src-tauri/target/release/bundle
-          for f in msi/*.msi nsis/*.exe; do
-            [ -e "$f" ] || continue
+          set -euo pipefail
+          shopt -s nullglob
+          cd target/release/bundle
+          files=(msi/*.msi nsis/*.exe)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::未找到 msi/nsis 安装包，bundle 目录内容："; find . -maxdepth 2 -type f; exit 1
+          fi
+          for f in "${files[@]}"; do
             base=$(basename "$f")
             mv "$f" "out/$(echo "$base" | sed "s/_${VERSION}_/_${VERSION}_windows_/")"
           done
@@ -55,7 +71,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: src-tauri/target/release/bundle/out/*
+          path: target/release/bundle/out/*
           if-no-files-found: error
 
   # ============ macOS：通用二进制（x86_64 + aarch64）DMG ============
@@ -72,24 +88,35 @@ jobs:
       - name: Rust 编译缓存
         uses: Swatinem/rust-cache@v2
 
-      - name: 安装 Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2
+      - name: 安装 Tauri CLI（npm 版不可用时回退 cargo install）
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          if ! tauri --version; then
+            echo "npm 安装的 CLI 不可用，回退到 cargo install（较慢）"
+            cargo install tauri-cli --locked
+          fi
+          tauri --version
 
       - name: 从 tag 提取版本号
-        shell: bash
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
 
       - name: 构建 Universal (Intel + Apple Silicon)
-        run: tauri build --target universal-apple-darwin
+        run: tauri build --verbose --target universal-apple-darwin
 
       - name: 重命名 DMG（macos + universal）
-        shell: bash
         run: |
-          BUNDLE=src-tauri/target/universal-apple-darwin/release/bundle
+          set -euo pipefail
+          shopt -s nullglob
+          BUNDLE=target/universal-apple-darwin/release/bundle
           mkdir -p "$BUNDLE/out"
-          for f in "$BUNDLE"/dmg/*.dmg; do
-            [ -e "$f" ] || continue
-            mv "$f" "$BUNDLE/out/Runmate_${VERSION}_macos_universal.dmg"
+          files=("$BUNDLE"/dmg/*.dmg)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::未找到 dmg，bundle 目录内容："; find "$BUNDLE" -maxdepth 2 -type f; exit 1
+          fi
+          for f in "${files[@]}"; do
+            base=$(basename "$f")
+            # <productName>_<version>_<arch>.dmg -> <productName>_<version>_macos_universal.dmg
+            mv "$f" "$BUNDLE/out/$(echo "$base" | sed -E "s/^(.+)_${VERSION}_.*\.dmg$/\1_${VERSION}_macos_universal.dmg/")"
           done
           ls -l "$BUNDLE/out/"
 
@@ -97,7 +124,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: src-tauri/target/universal-apple-darwin/release/bundle/out/*
+          path: target/universal-apple-darwin/release/bundle/out/*
           if-no-files-found: error
 
   # ============ Linux：deb / rpm / AppImage ============
@@ -119,21 +146,32 @@ jobs:
       - name: Rust 编译缓存
         uses: Swatinem/rust-cache@v2
 
-      - name: 安装 Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2
+      - name: 安装 Tauri CLI（npm 版不可用时回退 cargo install）
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          if ! tauri --version; then
+            echo "npm 安装的 CLI 不可用，回退到 cargo install（较慢）"
+            cargo install tauri-cli --locked
+          fi
+          tauri --version
 
       - name: 从 tag 提取版本号
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
 
       - name: 构建 deb / rpm / AppImage
-        run: tauri build --bundles deb,rpm,appimage
+        run: tauri build --verbose --bundles deb,rpm,appimage
 
       - name: 重命名软件包（加入 linux 系统名）
         run: |
-          BUNDLE=src-tauri/target/release/bundle
+          set -euo pipefail
+          shopt -s nullglob
+          BUNDLE=target/release/bundle
           mkdir -p "$BUNDLE/out"
-          for f in "$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm "$BUNDLE"/appimage/*.AppImage; do
-            [ -e "$f" ] || continue
+          files=("$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm "$BUNDLE"/appimage/*.AppImage)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::未找到 deb/rpm/AppImage，bundle 目录内容："; find "$BUNDLE" -maxdepth 2 -type f; exit 1
+          fi
+          for f in "${files[@]}"; do
             base=$(basename "$f")
             mv "$f" "$BUNDLE/out/$(echo "$base" | sed "s/_${VERSION}_/_${VERSION}_linux_/")"
           done
@@ -143,7 +181,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: src-tauri/target/release/bundle/out/*
+          path: target/release/bundle/out/*
           if-no-files-found: error
 
   # ============ 汇总创建 GitHub Release ============
