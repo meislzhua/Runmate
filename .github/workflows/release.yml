@@ -101,7 +101,25 @@ jobs:
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
 
       - name: 构建 Universal (Intel + Apple Silicon)
-        run: tauri build --verbose --target universal-apple-darwin
+        # 配置了 Apple 签名 secrets 时：Developer ID 签名 + 公证（用户双击直接打开）
+        # 未配置时：回退到 tauri.conf.json 的 ad-hoc 签名（用户需「仍要打开」或 xattr -cr）
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!v}" ]; then unset "$v"; fi
+          done
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "使用 Developer ID 签名并公证"
+          else
+            echo "未配置 Apple 签名 secrets，使用 ad-hoc 签名（未公证）"
+          fi
+          tauri build --verbose --target universal-apple-darwin
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: 重命名 DMG（macos + universal）
         run: |
