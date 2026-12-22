@@ -184,24 +184,48 @@ jobs:
           path: target/release/bundle/out/*
           if-no-files-found: error
 
-  # ============ 汇总创建 GitHub Release ============
+  # ============ 汇总创建 GitHub Release（任一平台成功即发布，缺失平台在说明中标注） ============
   release:
     needs: [build-windows, build-macos, build-linux]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: 下载所有构建产物
+      - name: 下载所有构建产物（仅下载成功的平台）
         uses: actions/download-artifact@v4
         with:
+          pattern: '*'
           path: dist
           merge-multiple: true
 
-      - name: 检查产物清单
-        run: ls -l dist/
+      - name: 检查产物清单并生成缺失平台说明
+        run: |
+          set -euo pipefail
+          ls -l dist/
+          if [ -z "$(ls -A dist 2>/dev/null)" ]; then
+            echo "::error::三个平台全部失败，没有任何产物可发布"; exit 1
+          fi
+          body=""
+          # GitHub 表达式不支持变量拼接，需逐个平台显式写出
+          mark() { # $1=平台名 $2=job 结果
+            if [ "$2" != "success" ]; then
+              body="${body}- ⚠️ $1 构建未成功（$2），本次未提供该平台安装包"$'\n'
+            fi
+          }
+          mark Windows "${{ needs.build-windows.result }}"
+          mark macOS "${{ needs.build-macos.result }}"
+          mark Linux "${{ needs.build-linux.result }}"
+          {
+            echo "BODY<<EOF"
+            echo "$body"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
 
       - name: 创建 Release 并上传
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
+          body: ${{ env.BODY }}
           files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true

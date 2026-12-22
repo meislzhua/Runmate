@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::error::AppResult;
 use crate::state::{AppState, RunStatus};
+use crate::storage;
 
 pub const MAIN_TRAY_ID: &str = "main-tray";
 const APP_ICON: tauri::image::Image<'static> = tauri::include_image!("icons/32x32.png");
@@ -165,6 +166,38 @@ pub fn dispatch_menu_event(app: &AppHandle, id: &str) {
                         tracing::error!("重启失败: {e}");
                     }
                 });
+            } else if let Some(command_id) = id.strip_prefix("tray:start:").and_then(|s| s.parse::<i64>().ok()) {
+                // 主托盘命令列表点击：未运行则启动，已运行则打开日志窗口
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let running_run_id = {
+                        let state = app.state::<AppState>();
+                        state
+                            .registry
+                            .running_for_command(command_id)
+                            .map(|s| s.run_id.clone())
+                    };
+                    if let Some(run_id) = running_run_id {
+                        if let Err(e) = crate::windows::open_log_window(&app, &run_id).await {
+                            tracing::error!("打开日志窗口失败: {e}");
+                        }
+                        return;
+                    }
+                    let command = {
+                        let state = app.state::<AppState>();
+                        storage::get_command(&state.db, command_id).await
+                    };
+                    match command {
+                        Ok(Some(command)) => {
+                            tracing::info!(command_id, "从托盘启动命令: {}", command.name);
+                            if let Err(e) = crate::runner::start(&app, command).await {
+                                tracing::error!("托盘启动命令失败: {e}");
+                            }
+                        }
+                        Ok(None) => tracing::warn!("托盘启动：命令不存在 id={command_id}"),
+                        Err(e) => tracing::error!("托盘启动读取命令失败: {e}"),
+                    }
+                });
             }
         }
     }
@@ -172,8 +205,8 @@ pub fn dispatch_menu_event(app: &AppHandle, id: &str) {
 
 // ---------- 主托盘（doc/04-托盘与窗口.md §1） ----------
 
-pub fn create_main_tray(app: &AppHandle) -> AppResult<TrayIcon> {
-    let menu = build_main_menu(app)?;
+pub async fn create_main_tray(app: &AppHandle) -> AppResult<TrayIcon> {
+    let menu = build_main_menu(app).await?;
     let tray = TrayIconBuilder::with_id(MAIN_TRAY_ID)
         .icon(APP_ICON)
         .tooltip("Runmate")
@@ -186,16 +219,79 @@ pub fn create_main_tray(app: &AppHandle) -> AppResult<TrayIcon> {
     Ok(tray)
 }
 
-pub fn build_main_menu(app: &AppHandle) -> AppResult<Menu<Wry>> {
-    let open_item = MenuItem::with_id(app, "main:open", "打开主界面", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "main:quit", "退出", true, None::<&str>)?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-
+/// 主托盘菜单：打开主界面 / 前 N 个命令（一级直显，其余收进「其他」）/ 运行中命令 / 退出
+pub async fn build_main_menu(app: &AppHandle) -> AppResult<Menu<Wry>> {
+    // 命令列表（按 sort_order 排序；前 tray_max_commands 个直显在一级菜单，其余进「其他」）
+    let commands = {
+        let state = app.state::<AppState>();
+        storage::list_commands(&state.db).await?
+    };
+    let max = {
+        let state = app.state::<AppState>();
+        crate::settings::tray_max_commands(&state.db).await?
+    };
     let running = app.state::<AppState>().registry.running_list();
-    let mut entries: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
+
+    let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "main:open",
+        "打开主界面",
+        true,
+        None::<&str>,
+    )?));
+    items.push(Box::new(PredefinedMenuItem::separator(app)?));
+
+    if commands.is_empty() {
+        items.push(Box::new(MenuItem::with_id(
+            app,
+            "main:nocmd",
+            "（无命令，请在主界面添加）",
+            false,
+            None::<&str>,
+        )?));
+    } else {
+        let running_ids: std::collections::HashSet<i64> =
+            running.iter().map(|s| s.command_id).collect();
+        let make_item = |command: &storage::CommandRow| -> AppResult<MenuItem<Wry>> {
+            let label = if running_ids.contains(&command.id) {
+                format!("{}（运行中）", command.name)
+            } else {
+                command.name.clone()
+            };
+            MenuItem::with_id(
+                app,
+                format!("tray:start:{}", command.id),
+                label,
+                true,
+                None::<&str>,
+            )
+            .map_err(|e| crate::error::AppError::internal(format!("构建命令菜单项失败: {e}")))
+        };
+        // 前 N 个：直接放在一级菜单
+        for command in commands.iter().take(max.max(0) as usize) {
+            items.push(Box::new(make_item(command)?));
+        }
+        // 超出部分：收进「其他」二级菜单
+        let rest: Vec<MenuItem<Wry>> = commands
+            .iter()
+            .skip(max.max(0) as usize)
+            .map(|c| make_item(c))
+            .collect::<AppResult<Vec<_>>>()?;
+        if !rest.is_empty() {
+            let refs: Vec<&dyn IsMenuItem<Wry>> =
+                rest.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+            let sub = Submenu::with_items(app, &format!("其他（{} 个）", refs.len()), true, &refs)
+                .map_err(|e| crate::error::AppError::internal(format!("构建其他子菜单失败: {e}")))?;
+            items.push(Box::new(sub));
+        }
+    }
+    items.push(Box::new(PredefinedMenuItem::separator(app)?));
+
+    // 运行中命令子菜单（每个实例：查看日志 / 退出）
+    let mut run_entries: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
     if running.is_empty() {
-        entries.push(Box::new(MenuItem::with_id(
+        run_entries.push(Box::new(MenuItem::with_id(
             app,
             "main:none",
             "（无运行中命令）",
@@ -219,27 +315,41 @@ pub fn build_main_menu(app: &AppHandle) -> AppResult<Menu<Wry>> {
                 None::<&str>,
             )?;
             let sub = Submenu::with_items(app, &s.command_name, true, &[&log_item, &stop_item])?;
-            entries.push(Box::new(sub));
+            run_entries.push(Box::new(sub));
         }
     }
-    let refs: Vec<&dyn IsMenuItem<Wry>> = entries.iter().map(|b| b.as_ref()).collect();
-    let run_submenu = Submenu::with_items(app, "运行中命令", true, &refs)?;
+    let run_refs: Vec<&dyn IsMenuItem<Wry>> = run_entries.iter().map(|b| b.as_ref()).collect();
+    let run_submenu = Submenu::with_items(app, "运行中命令", true, &run_refs)?;
+    items.push(Box::new(run_submenu));
 
-    Menu::with_items(app, &[&open_item, &sep1, &run_submenu, &sep2, &quit_item])
+    items.push(Box::new(PredefinedMenuItem::separator(app)?));
+    items.push(Box::new(MenuItem::with_id(
+        app,
+        "main:quit",
+        "退出",
+        true,
+        None::<&str>,
+    )?));
+
+    let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|b| b.as_ref()).collect();
+    Menu::with_items(app, &refs)
         .map_err(|e| crate::error::AppError::internal(format!("构建主托盘菜单失败: {e}")))
 }
 
 /// 运行状态变化后重建主托盘菜单（运行中命令子菜单）
 pub fn refresh_main_menu(app: &AppHandle) {
-    let tray = { app.state::<AppState>().main_tray.lock().unwrap().clone() };
-    if let Some(tray) = tray {
-        match build_main_menu(app) {
-            Ok(menu) => {
-                let _ = tray.set_menu(Some(menu));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let tray = { app.state::<AppState>().main_tray.lock().unwrap().clone() };
+        if let Some(tray) = tray {
+            match build_main_menu(&app).await {
+                Ok(menu) => {
+                    let _ = tray.set_menu(Some(menu));
+                }
+                Err(e) => tracing::error!("重建主托盘菜单失败: {e}"),
             }
-            Err(e) => tracing::error!("重建主托盘菜单失败: {e}"),
         }
-    }
+    });
 }
 
 // ---------- 命令托盘（doc/04-托盘与窗口.md §2） ----------

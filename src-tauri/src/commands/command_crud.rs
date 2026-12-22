@@ -225,6 +225,23 @@ pub async fn command_delete(app: AppHandle, id: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// 重排命令（ids 为调整后的完整顺序）；同步刷新主托盘命令列表
+#[tauri::command]
+pub async fn command_reorder(app: AppHandle, ids: Vec<i64>) -> AppResult<()> {
+    {
+        let state = app.state::<AppState>();
+        for &id in &ids {
+            storage::get_command(&state.db, id)
+                .await?
+                .ok_or_else(|| AppError::not_found(format!("命令不存在: {id}")))?;
+        }
+        storage::reorder_commands(&state.db, &ids).await?;
+    }
+    crate::tray::refresh_main_menu(&app);
+    tracing::info!(count = ids.len(), "命令顺序已更新");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

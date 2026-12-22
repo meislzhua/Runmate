@@ -16,6 +16,8 @@ pub struct CommandRow {
     pub auto_restart: bool,
     pub auto_start: bool,
     pub remark: Option<String>,
+    /// 托盘/列表显示顺序（0003 迁移；越小越靠前，手动排序维护）
+    pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -62,13 +64,14 @@ fn command_from_row(row: &sqlx::sqlite::SqliteRow) -> CommandRow {
         auto_restart: row.get::<i64, _>("auto_restart") != 0,
         auto_start: row.get::<i64, _>("auto_start") != 0,
         remark: row.get("remark"),
+        sort_order: row.get("sort_order"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     }
 }
 
 pub async fn list_commands(pool: &SqlitePool) -> AppResult<Vec<CommandRow>> {
-    let rows = sqlx::query("SELECT * FROM commands ORDER BY name")
+    let rows = sqlx::query("SELECT * FROM commands ORDER BY sort_order, id")
         .fetch_all(pool)
         .await?;
     Ok(rows.iter().map(command_from_row).collect())
@@ -89,8 +92,8 @@ pub async fn insert_command(pool: &SqlitePool, input: &CommandInput) -> AppResul
         .as_ref()
         .map(|m| serde_json::to_string(m).unwrap());
     let result = sqlx::query(
-        "INSERT INTO commands (name, command, workdir, env, inherit_env, auto_restart, auto_start, remark, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO commands (name, command, workdir, env, inherit_env, auto_restart, auto_start, remark, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM commands), ?, ?)",
     )
     .bind(&input.name)
     .bind(&input.command)
@@ -138,6 +141,20 @@ pub async fn delete_command(pool: &SqlitePool, id: i64) -> AppResult<()> {
         .bind(id)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// 按传入 ids 的顺序重排命令（sort_order = 下标）。未包含的命令顺序保持不变
+pub async fn reorder_commands(pool: &SqlitePool, ids: &[i64]) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    for (i, id) in ids.iter().enumerate() {
+        sqlx::query("UPDATE commands SET sort_order = ? WHERE id = ?")
+            .bind(i as i64)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -355,5 +372,49 @@ mod tests {
     async fn delete_missing_run_is_noop() {
         let pool = mem_pool().await;
         assert_eq!(delete_runs(&pool, &["nope".to_string()]).await.unwrap(), 0);
+    }
+
+    // U-storage-05 新命令排在末尾；reorder_commands 按传入顺序写入，list_commands 按该顺序返回
+    #[tokio::test]
+    async fn reorder_commands_orders_list() {
+        let pool = mem_pool().await;
+        let mk = |name: &str| CommandInput {
+            name: name.into(),
+            command: "echo".into(),
+            workdir: None,
+            env: None,
+            inherit_env: true,
+            auto_restart: false,
+            auto_start: false,
+            remark: None,
+        };
+        for name in ["c", "a", "b"] {
+            insert_command(&pool, &mk(name)).await.unwrap();
+        }
+        let names: Vec<String> = list_commands(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["c", "a", "b"]);
+
+        let ids: Vec<i64> = list_commands(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        // 反转顺序
+        let mut reversed = ids.clone();
+        reversed.reverse();
+        reorder_commands(&pool, &reversed).await.unwrap();
+        let names: Vec<String> = list_commands(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["b", "a", "c"]);
     }
 }

@@ -49,8 +49,8 @@ pub fn run() {
             tauri::async_runtime::block_on(init_state(&handle, data_dir, logs_dir, guard))
                 .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
 
-            // 主托盘（04 §1）
-            let main_tray = tray::create_main_tray(&handle)?;
+            // 主托盘（04 §1；菜单含命令列表，需查库 → block_on）
+            let main_tray = tauri::async_runtime::block_on(tray::create_main_tray(&handle))?;
             *handle.state::<AppState>().main_tray.lock().unwrap() = Some(main_tray);
 
             // 托盘菜单事件：全局分发一次（主托盘 + 命令托盘共用）
@@ -128,6 +128,7 @@ pub fn run() {
             commands::command_create,
             commands::command_update,
             commands::command_delete,
+            commands::command_reorder,
             commands::run_start,
             commands::run_stop,
             commands::run_restart,

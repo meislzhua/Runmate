@@ -110,6 +110,7 @@ main { flex: 1; overflow: auto; padding: 20px; }
 .btn.danger { color: var(--danger); }
 .btn.danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.1); border-color: var(--danger); }
 .btn.small { padding: 4px 10px; font-size: 12px; }
+.btn.icon { padding: 4px 8px; line-height: 1; min-width: 28px; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* ---------- 命令卡片 ---------- */

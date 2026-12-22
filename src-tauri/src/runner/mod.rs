@@ -145,7 +145,7 @@ async fn terminate(pid: u32, child: &mut Child) {
     }
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
+        let _ = tokio::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output()
             .await;
@@ -161,7 +161,7 @@ async fn terminate(pid: u32, child: &mut Child) {
         }
         #[cfg(windows)]
         {
-            let _ = std::process::Command::new("taskkill")
+            let _ = tokio::process::Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .output()
                 .await;

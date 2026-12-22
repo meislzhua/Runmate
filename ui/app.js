@@ -101,9 +101,14 @@ function renderCommands() {
     return;
   }
   root.innerHTML = list
-    .map((c) => {
+    .map((c, i) => {
       const running = !!c.runningRunId;
       const envCount = c.env ? Object.keys(c.env).length : 0;
+      // 搜索过滤时隐藏排序按钮（顺序只针对完整列表有意义）
+      const reorder = kw
+        ? ""
+        : `<button class="btn small icon" data-act="up" ${i === 0 ? "disabled" : ""} title="上移（影响托盘显示顺序）">↑</button>
+           <button class="btn small icon" data-act="down" ${i === list.length - 1 ? "disabled" : ""} title="下移（影响托盘显示顺序）">↓</button>`;
       return `
       <div class="cmd-card${running ? " running" : ""}" data-id="${c.id}">
         <div class="cmd-main">
@@ -118,6 +123,7 @@ function renderCommands() {
           </div>
         </div>
         <div class="cmd-actions">
+          ${reorder}
           ${running
             ? `<button class="btn small" data-act="stop">退出</button>`
             : `<button class="btn small primary" data-act="start">启动</button>`}
@@ -132,6 +138,17 @@ function renderCommands() {
 $("#cmd-search").addEventListener("input", renderCommands);
 $("#btn-new").addEventListener("click", () => openDialog(null));
 
+// 上移 / 下移：调整完整列表顺序并落库（影响托盘「命令」菜单显示顺序）
+function moveCommand(id, dir) {
+  const idx = commands.findIndex((c) => c.id === id);
+  const to = idx + dir;
+  if (idx < 0 || to < 0 || to >= commands.length) return;
+  const [c] = commands.splice(idx, 1);
+  commands.splice(to, 0, c);
+  call("command_reorder", { ids: commands.map((x) => x.id) }).catch(() => loadCommands());
+  renderCommands();
+}
+
 $("#cmd-list").addEventListener("click", async (e) => {
   if (e.target.closest("#empty-new")) {
     openDialog(null);
@@ -143,7 +160,9 @@ $("#cmd-list").addEventListener("click", async (e) => {
   const id = Number(card.dataset.id);
   const cmd = commands.find((c) => c.id === id);
   const act = btn.dataset.act;
-  if (act === "start") {
+  if (act === "up" || act === "down") {
+    moveCommand(id, act === "up" ? -1 : 1);
+  } else if (act === "start") {
     await call("run_start", { commandId: id });
     toast(`已启动「${cmd.name}」，托盘图标已创建`);
     await loadCommands();
@@ -330,6 +349,7 @@ async function loadSettings() {
   $("#set-autostart").checked = s.autostart;
   $(`#set-close-action input[value="${s.closeAction}"]`).checked = true;
   $("#set-keep-days").value = s.keepDays;
+  $("#set-tray-max").value = s.trayMaxCommands;
   const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
   $("#row-hide-dock").hidden = !isMac;
   $("#set-hide-dock").checked = s.hideDockIcon;
@@ -349,6 +369,11 @@ $("#set-close-action").addEventListener("change", async (e) => {
 $("#set-keep-days").addEventListener("change", async (e) => {
   await call("settings_set", { key: "keep_days", value: Number(e.target.value) });
   toast("已保存（下次启动清理时生效）");
+});
+
+$("#set-tray-max").addEventListener("change", async (e) => {
+  await call("settings_set", { key: "tray_max_commands", value: Number(e.target.value) });
+  toast("已保存（重新打开托盘菜单生效）");
 });
 
 $("#set-hide-dock").addEventListener("change", async (e) => {
