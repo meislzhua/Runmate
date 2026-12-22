@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>日志</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    body { height: 100vh; }
+    .logbar {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+    }
+    .logbar .status { margin-right: auto; font-size: 13px; color: var(--muted); }
+    .logbar .status.running { color: var(--accent); }
+    .logbar .status.failed { color: var(--danger); }
+    .logbar .status.stopped { color: var(--warn); }
+    #log-view {
+      flex: 1; overflow: auto; padding: 12px 16px;
+      font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55;
+      white-space: pre-wrap; word-break: break-all; color: #cbd5e1;
+      background: #0b1120;
+    }
+  </style>
+</head>
+<body>
+  <div class="logbar">
+    <span class="status" id="log-status">加载中…</span>
+    <button class="btn small" id="btn-stop">退出</button>
+    <button class="btn small" id="btn-restart">重启</button>
+    <button class="btn small" id="btn-clear">清屏</button>
+    <button class="btn small" id="btn-close">关闭</button>
+  </div>
+  <div id="log-view"></div>
+  <script src="log.js"></script>
+</body>
+</html>

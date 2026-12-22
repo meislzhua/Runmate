@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"主窗口与日志窗口的基础能力","local":true,"windows":["main","log-*"],"permissions":["core:default","core:window:allow-close","core:window:allow-show","core:window:allow-hide","core:window:allow-set-focus"]}}

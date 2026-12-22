@@ -1,0 +1,169 @@
+name: Release
+
+# 推送 v 开头的 tag（如 v0.1.0）时触发
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  # ============ Windows：MSI + NSIS 安装包 + ZIP ============
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust 编译缓存
+        uses: Swatinem/rust-cache@v2
+
+      - name: 安装 Tauri CLI
+        shell: bash
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: 从 tag 提取版本号
+        shell: bash
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+
+      - name: 构建 MSI / NSIS 安装包
+        run: tauri build --bundles msi,nsis
+
+      - name: 打包 Windows ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/target/release/bundle/out" | Out-Null
+          Compress-Archive -Path "src-tauri/target/release/runmate.exe" `
+            -DestinationPath "src-tauri/target/release/bundle/out/Runmate_${{ env.VERSION }}_windows_x64.zip"
+
+      - name: 重命名安装包（加入系统名）
+        shell: bash
+        run: |
+          cd src-tauri/target/release/bundle
+          for f in msi/*.msi nsis/*.exe; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            mv "$f" "out/$(echo "$base" | sed "s/_${VERSION}_/_${VERSION}_windows_/")"
+          done
+          ls -l out/
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: src-tauri/target/release/bundle/out/*
+          if-no-files-found: error
+
+  # ============ macOS：通用二进制（x86_64 + aarch64）DMG ============
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust (stable, 双架构)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust 编译缓存
+        uses: Swatinem/rust-cache@v2
+
+      - name: 安装 Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: 从 tag 提取版本号
+        shell: bash
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+
+      - name: 构建 Universal (Intel + Apple Silicon)
+        run: tauri build --target universal-apple-darwin
+
+      - name: 重命名 DMG（macos + universal）
+        shell: bash
+        run: |
+          BUNDLE=src-tauri/target/universal-apple-darwin/release/bundle
+          mkdir -p "$BUNDLE/out"
+          for f in "$BUNDLE"/dmg/*.dmg; do
+            [ -e "$f" ] || continue
+            mv "$f" "$BUNDLE/out/Runmate_${VERSION}_macos_universal.dmg"
+          done
+          ls -l "$BUNDLE/out/"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: src-tauri/target/universal-apple-darwin/release/bundle/out/*
+          if-no-files-found: error
+
+  # ============ Linux：deb / rpm / AppImage ============
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: 安装 Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust 编译缓存
+        uses: Swatinem/rust-cache@v2
+
+      - name: 安装 Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: 从 tag 提取版本号
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
+
+      - name: 构建 deb / rpm / AppImage
+        run: tauri build --bundles deb,rpm,appimage
+
+      - name: 重命名软件包（加入 linux 系统名）
+        run: |
+          BUNDLE=src-tauri/target/release/bundle
+          mkdir -p "$BUNDLE/out"
+          for f in "$BUNDLE"/deb/*.deb "$BUNDLE"/rpm/*.rpm "$BUNDLE"/appimage/*.AppImage; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            mv "$f" "$BUNDLE/out/$(echo "$base" | sed "s/_${VERSION}_/_${VERSION}_linux_/")"
+          done
+          ls -l "$BUNDLE/out/"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: src-tauri/target/release/bundle/out/*
+          if-no-files-found: error
+
+  # ============ 汇总创建 GitHub Release ============
+  release:
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载所有构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 检查产物清单
+        run: ls -l dist/
+
+      - name: 创建 Release 并上传
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          files: dist/*
+          generate_release_notes: true

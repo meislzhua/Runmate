@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Runmate</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">&gt;_</span>
+      <h1>Runmate</h1>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-page="commands">命令</button>
+      <button class="tab" data-page="runs">运行记录</button>
+      <button class="tab" data-page="settings">设置</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 命令 -->
+    <section class="page active" id="page-commands">
+      <div class="toolbar">
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <input id="cmd-search" class="search" type="search" placeholder="搜索命令…（⌘K）" autocomplete="off" />
+        </div>
+        <button id="btn-new" class="btn primary">新建命令</button>
+      </div>
+      <div id="cmd-list" class="cmd-list"><div class="empty">加载中…</div></div>
+    </section>
+
+    <!-- 运行记录 -->
+    <section class="page" id="page-runs">
+      <div class="toolbar">
+        <label class="chk"><input type="checkbox" id="runs-active-only" /> 仅显示运行中</label>
+        <button id="btn-runs-refresh" class="btn">刷新</button>
+        <span class="spacer"></span>
+        <button id="btn-runs-delete" class="btn danger" disabled>删除选中</button>
+        <button id="btn-runs-clear" class="btn danger">清空历史</button>
+      </div>
+      <table class="table" id="runs-table">
+        <thead>
+          <tr><th class="col-check"><input type="checkbox" id="runs-check-all" /></th><th>命令</th><th>状态</th><th>开始时间</th><th>结束时间</th><th>退出码</th><th>说明</th><th></th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <!-- 设置 -->
+    <section class="page" id="page-settings">
+      <div class="settings">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">开机启动</div>
+            <div class="setting-desc">登录系统后自动在后台启动本应用（驻留托盘）</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="set-autostart" /><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">关闭主窗口时</div>
+            <div class="setting-desc">隐藏到托盘（后台继续运行）或停止全部命令并退出</div>
+          </div>
+          <div class="radio-group" id="set-close-action">
+            <label class="chk"><input type="radio" name="closeAction" value="hide" /> 隐藏到托盘</label>
+            <label class="chk"><input type="radio" name="closeAction" value="quit" /> 退出应用</label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">运行日志保留天数</div>
+            <div class="setting-desc">启动时清理过期的运行日志文件（1 ~ 365）</div>
+          </div>
+          <input type="number" id="set-keep-days" class="input num" min="1" max="365" />
+        </div>
+        <div class="setting-row" id="row-hide-dock" hidden>
+          <div>
+            <div class="setting-title">隐藏 Dock 图标（macOS）</div>
+            <div class="setting-desc">仅保留菜单栏托盘图标；修改后需重启应用生效</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="set-hide-dock" /><span class="slider"></span></label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 新建 / 编辑命令 -->
+  <dialog id="cmd-dialog">
+    <form method="dialog" class="form">
+      <h2 id="dialog-title">新建命令</h2>
+      <label>名称 *<input id="f-name" class="input" type="text" maxlength="64" placeholder="如：数据库备份" /></label>
+      <label>启动命令 *<textarea id="f-command" class="input" rows="3" placeholder="如：python /path/to/job.py --daily"></textarea></label>
+      <label>工作目录<input id="f-workdir" class="input" type="text" placeholder="留空 = 用户主目录" /></label>
+      <label>环境变量（每行 KEY=VALUE）<textarea id="f-env" class="input" rows="3" placeholder="FOO=bar"></textarea></label>
+      <label class="chk"><input id="f-inherit-env" type="checkbox" checked /> 加入本机环境变量（登录 shell 的 PATH，uv / brew 等命令需要）</label>
+      <label class="chk"><input id="f-auto-restart" type="checkbox" /> 异常退出后自动重启（连续失败 3 次停止）</label>
+      <label class="chk"><input id="f-auto-start" type="checkbox" /> 随应用启动（应用启动时自动运行该命令）</label>
+      <label>备注<input id="f-remark" class="input" type="text" maxlength="512" /></label>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="btn-cancel">取消</button>
+        <button type="button" class="btn primary" id="btn-save">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 确认框（macOS WKWebView 不支持 window.confirm，用应用内弹窗替代） -->
+  <dialog id="confirm-dialog">
+    <div class="form confirm-form">
+      <h2 id="confirm-message"></h2>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="confirm-cancel">取消</button>
+        <button type="button" class="btn danger" id="confirm-ok">确定</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
